@@ -1,0 +1,286 @@
+@page "/"
+@inject IJSRuntime JS
+
+  <div class="fullscreen">
+
+  <div class="controls top-controls" style="width:100%;display:flex;justify-content:center;margin-bottom:6px;gap:10px;">
+    <button class="btn" @onclick="SaveNow" disabled="!lastResultAvailable">In Verlauf speichern</button>
+    <label style="display:flex;align-items:center;gap:8px;margin-left:10px" class="muted">
+      <input type="checkbox" @bind="autoSave" /> Auto speichern
+    </label>
+    <label style="display:flex;align-items:center;gap:8px;margin-left:12px" class="muted">
+      <input type="checkbox" checked="@isDark" @onchange="OnThemeChanged" /> Dunkelmodus
+    </label>
+    <label style="display:flex;align-items:center;gap:8px;margin-left:8px" class="muted">
+      <input type="checkbox" checked="@isLarge" @onchange="OnLargeChanged" /> Großer Modus
+    </label>
+  </div>
+
+  <div class="generator">
+    <div style="margin-top:18px" class="numbers">
+      @for(int i=0;i<displayNumbers.Length;i++)
+      {
+        var cls = ((i%3)==0)?"green":((i%3)==1)?"red":"yellow";
+        <div class="ball @cls @(isRunning?"rolling":"")">@displayNumbers[i]</div>
+      }
+      <div class="ball super blue @(isRunning?"rolling":"") @(showPinkAnimation?"celebrate":"")">@displaySuper</div>
+    </div>
+  </div>
+
+  <div class="pink-celebration @(showPinkAnimation?"show":"")">
+    <div class="fireworks">
+      @foreach(var i in Enumerable.Range(0,12))
+      {
+        <span class="star"></span>
+      }
+    </div>
+
+    @foreach(var i in Enumerable.Range(0,24))
+    {
+      <span class="puff"></span>
+    }
+  </div>
+
+  <div class="controls" style="margin-top:18px;justify-content:center;">
+    <button class="btn" @onclick="GenerateAsync" disabled="@isRunning">Generieren</button>
+  </div>
+
+  <div class="history">
+    <div class="muted">Verlauf</div>
+    @if(history.Count==0)
+    {
+      <div class="muted">Keine gespeicherten Kombinationen</div>
+    }
+    else
+    {
+      @foreach(var h in history)
+      {
+        <div class="history-item">
+          <div style="font-weight:700">@string.Join(", ", h.Numbers)</div>
+          <div class="muted">SJ:@h.Superzahl • @h.Time.ToLocalTime().ToString("g")</div>
+        </div>
+      }
+    }
+  </div>
+</div>
+
+@code {
+  record Combo(int[] Numbers, int Superzahl, DateTime Time);
+
+  private bool isRunning = false;
+  private bool lastResultAvailable = false;
+  private bool autoSave = true;
+  private int[] displayNumbers = Enumerable.Range(1,6).Select(i=>0).ToArray();
+  private int displaySuper = 0;
+  private List<Combo> history = new();
+  private const string HistoryKey = "lotto_history_v1";
+  private bool isDark = false;
+  private bool isLarge = false;
+  private bool showPinkAnimation = false;
+
+  protected override async Task OnInitializedAsync()
+  {
+    await LoadHistory();
+    try
+    {
+      var theme = await JS.InvokeAsync<string>("lottoInterop.getTheme");
+      isDark = theme == "dark";
+      await JS.InvokeVoidAsync("lottoInterop.setTheme", theme);
+
+      var large = await JS.InvokeAsync<bool>("lottoInterop.getLarge");
+      isLarge = large;
+      await JS.InvokeVoidAsync("lottoInterop.setLarge", large);
+    }
+    catch { }
+  }
+
+  private async Task LoadHistory()
+  {
+    try
+    {
+      var json = await JS.InvokeAsync<string>("lottoInterop.loadHistory", HistoryKey);
+      if(!string.IsNullOrEmpty(json)) history = System.Text.Json.JsonSerializer.Deserialize<List<Combo>>(json) ?? new();
+    }
+    catch { }
+  }
+
+  private async Task SaveHistory()
+  {
+    try
+    {
+      var json = System.Text.Json.JsonSerializer.Serialize(history);
+      await JS.InvokeAsync<bool>("lottoInterop.saveHistory", HistoryKey, json);
+    }
+    catch { }
+  }
+
+  private async Task SaveNow()
+  {
+    if(!lastResultAvailable) return;
+    var combo = new Combo(displayNumbers.Select(n=>n).ToArray(), displaySuper, DateTime.UtcNow);
+    history.Insert(0, combo);
+    if(history.Count>200) history.RemoveAt(history.Count-1);
+    await SaveHistory();
+  }
+
+  private async Task OnThemeChanged(ChangeEventArgs e)
+  {
+    try
+    {
+      isDark = e?.Value is bool b && b;
+      await JS.InvokeVoidAsync("lottoInterop.setTheme", isDark?"dark":"light");
+    }
+    catch { }
+  }
+
+  private async Task OnLargeChanged(ChangeEventArgs e)
+  {
+    try
+    {
+      isLarge = e?.Value is bool b && b;
+      await JS.InvokeVoidAsync("lottoInterop.setLarge", isLarge);
+    }
+    catch { }
+  }
+
+  private async Task GenerateAsync()
+  {
+    isRunning = true;
+    lastResultAvailable = false;
+    StateHasChanged();
+
+    var final = await GenerateValidComboAsync();
+
+    Func<int,int,int> rnd = (min,max) => System.Security.Cryptography.RandomNumberGenerator.GetInt32(min, max);
+
+    // animate each ball
+    for(int i=0;i<6;i++)
+    {
+      for(int t=0;t<14;t++)
+      {
+        displayNumbers[i] = rnd(1,50);
+        StateHasChanged();
+        await Task.Delay(45);
+      }
+      displayNumbers[i] = final.Numbers[i];
+      StateHasChanged();
+      await Task.Delay(160);
+    }
+
+    // superzahl
+    for(int t=0;t<18;t++)
+    {
+      displaySuper = rnd(0,10);
+      StateHasChanged();
+      await Task.Delay(40);
+    }
+    displaySuper = final.Superzahl;
+
+    lastResultAvailable = true;
+    if(autoSave)
+    {
+      // avoid saving duplicate of most recent
+      if(history.Count==0 || !history.First().Numbers.SequenceEqual(final.Numbers) || history.First().Superzahl!=final.Superzahl)
+      {
+        history.Insert(0, final with { Time = DateTime.UtcNow });
+        if(history.Count>200) history.RemoveAt(history.Count-1);
+        await SaveHistory();
+      }
+    }
+
+    isRunning = false;
+    StateHasChanged();
+
+    // trigger a short pink celebration animation after display
+    try
+    {
+      showPinkAnimation = true;
+      StateHasChanged();
+      await Task.Delay(3800);
+    }
+    catch { }
+    finally
+    {
+      showPinkAnimation = false;
+      StateHasChanged();
+    }
+  }
+
+  private Task<Combo> GenerateValidComboAsync()
+  {
+    return Task.Run(() =>
+    {
+      var rng = System.Security.Cryptography.RandomNumberGenerator.Create();
+      int attempts = 0;
+      while(true)
+      {
+        attempts++;
+        var set = new HashSet<int>();
+        while(set.Count<6)
+        {
+          int v = System.Security.Cryptography.RandomNumberGenerator.GetInt32(1,50);
+          set.Add(v);
+        }
+        var arr = set.ToArray();
+        Array.Sort(arr);
+        int sj = System.Security.Cryptography.RandomNumberGenerator.GetInt32(0,10);
+
+        if(IsAcceptable(arr)) return new Combo(arr, sj, DateTime.UtcNow);
+        if(attempts>2000) return new Combo(arr, sj, DateTime.UtcNow);
+      }
+    });
+  }
+
+  private bool IsAcceptable(int[] arr)
+  {
+    // Avoid too many birthday-like numbers (1-31)
+    int birthCount = arr.Count(n => n<=31);
+    if(birthCount>=5) return false;
+
+    // Avoid long consecutive runs (length >=3)
+    int run=1;
+    for(int i=1;i<arr.Length;i++)
+    {
+      if(arr[i]==arr[i-1]+1) { run++; if(run>=3) return false; }
+      else run=1;
+    }
+
+    // Avoid simple arithmetic progression of length 3
+    for(int i=0;i+2<arr.Length;i++)
+    {
+      if(arr[i+1]-arr[i]==arr[i+2]-arr[i+1]) return false;
+    }
+
+    // avoid trivial patterns (all same modulo 10)
+    var mod = arr.Select(n=>n%10).Distinct().Count();
+    if(mod==1) return false;
+
+    // Avoid too many in same decade (1-10,11-20,...)
+    var decades = new int[5];
+    foreach(var n in arr)
+    {
+      int d = Math.Min((n-1)/10,4);
+      decades[d]++;
+      if(decades[d]>=5) return false;
+    }
+
+    // Avoid parity imbalance
+    int even = arr.Count(n=>n%2==0);
+    int odd = arr.Length - even;
+    if(even>=5 || odd>=5) return false;
+
+    // Avoid unusual sum extremes
+    int sum = arr.Sum();
+    if(sum < 80 || sum > 200) return false;
+
+    // Avoid exact repeat of most recent saved combination
+    if(history.Count>0)
+    {
+      var last = history.First();
+      // simple duplicate check against most recent
+      if(last.Numbers.SequenceEqual(arr)) return false;
+    }
+
+    return true;
+  }
+}
